@@ -12,6 +12,7 @@ import {
 import { getCurrentUserCached } from "../../components/lib/userCache";
 import { resolveMediaUrl } from "../../lib/media";
 import { subscribeToChatMessages } from "../../components/lib/chatHubClient";
+import Title from "../../components/atoms/Title";
 
 type EnrichedChat = ChatDto & {
   otherUserId: number;
@@ -20,7 +21,11 @@ type EnrichedChat = ChatDto & {
   lastMessageText: string;
   lastMessageDate: string;
   unread: boolean;
+  isOfficial: boolean;
 };
+
+const isModeratorMessage = (msg?: any) =>
+  Boolean(msg?.isMod ?? msg?.is_mod ?? msg?.IsMod);
 
 const FILTERS: string[] = [];
 
@@ -56,6 +61,7 @@ export default function ChatAllPage() {
           const lastMessageDate = lastMessage?.sentAt ?? chat.createdAt;
           const unread =
             Boolean(lastMessage) && lastMessage!.recipientId === meId && !lastMessage!.isRead;
+          const isOfficial = isModeratorMessage(lastMessage);
           return {
             ...chat,
             otherUserId,
@@ -64,6 +70,7 @@ export default function ChatAllPage() {
             lastMessageText,
             lastMessageDate,
             unread,
+            isOfficial,
           };
         })
       );
@@ -177,7 +184,19 @@ export default function ChatAllPage() {
             </div>
           )}
           <div className="flex flex-col">
-            <span className="font-semibold">{chat.otherUserName}</span>
+            <div className="flex items-center gap-2">
+              <span className="font-semibold">{chat.otherUserName}</span>
+              {chat.isOfficial && (
+                <span
+                  className="text-[var(--brand)]"
+                  title="This is an official account of Loft"
+                  style={{ textShadow: "0 0 8px rgba(255, 193, 7, 0.55)" }}
+                  aria-label="Official Loft account"
+                >
+                  ★
+                </span>
+              )}
+            </div>
             <span className="text-sm opacity-70 line-clamp-1">{chat.lastMessageText}</span>
           </div>
         </div>
@@ -206,9 +225,12 @@ export default function ChatAllPage() {
 
   return (
     <main className="relative flex min-h-screen bg-[var(--bg-body)] text-white">
-      <section className="flex flex-col flex-1 px-16 py-10">
-        <header className="mb-6">
-          <h1 className="text-4xl font-semibold">My chats</h1>
+      <section className="flex flex-col flex-1 px-4 md:px-8 lg:px-16 py-10 bg-[var(--bg-body)]">
+        <header className="mb-6 !bg-[var(--bg-body)]">
+          <Title size="lg" color="sort-label">
+            My chats
+          </Title>
+          <div className="border-t border-[var(--divider)] mt-5" />
           <div className="flex items-center gap-4 mt-4 flex-wrap">
             {FILTERS.map((entry) => (
               <button
@@ -242,9 +264,9 @@ export default function ChatAllPage() {
       </section>
 
       {/* Sidebar on right */}
-            <aside className="w-[300px] px-4 py-10">
-              <div className="sticky top-10">
-                <div className="bg-[var(--bg-elev-1)] rounded-2xl p-6 w-[240px] shadow-lg">
+              <aside className="hidden lg:block w-[300px] px-4 py-10">
+                <div className="sticky top-10">
+                  <div className="bg-[var(--bg-elev-1)] rounded-2xl p-6 w-[240px] shadow-lg border-[1px] border-[var(--divider)]">
                   <ProfileSidebar />
                 </div>
               </div>

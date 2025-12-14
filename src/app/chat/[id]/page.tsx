@@ -10,7 +10,9 @@ import {
   markChatRead,
   fetchPublicUserById,
   fetchProductById,
+  fetchOrderById,
   type ProductDto,
+  type OrderDto,
   type ChatMessageDto,
 } from "../../components/lib/api";
 import Divider from "../../components/atoms/Divider";
@@ -36,8 +38,15 @@ export default function ChatConversationPage() {
   const [otherUserName, setOtherUserName] = useState("Chat");
   const [otherUserAvatar, setOtherUserAvatar] = useState<string | null>(null);
   const [currentUserId, setCurrentUserId] = useState<number | null>(null);
+  const [isOfficialAccount, setIsOfficialAccount] = useState(false);
   const [productPreviews, setProductPreviews] = useState<Record<number, ProductDto>>({});
+  const [orderPreviews, setOrderPreviews] = useState<Record<number, OrderDto>>({});
   const messagesRef = useRef<HTMLDivElement>(null);
+
+  const normalizeMessage = (message: any): ChatMessageDto => ({
+    ...message,
+    isMod: Boolean(message?.isMod ?? message?.is_mod ?? message?.IsMod ?? false),
+  });
 
   useEffect(() => {
     getCurrentUserCached().then((user) => setCurrentUserId(user?.id ?? null));
@@ -55,11 +64,10 @@ export default function ChatConversationPage() {
           fetchPublicUserById(otherUserId).catch(() => null),
         ]);
         if (!active) return;
-        setMessages(
-          msgs
-            .slice()
-            .sort((a, b) => new Date(a.sentAt).getTime() - new Date(b.sentAt).getTime())
-        );
+        const normalizedMsgs = msgs
+          .map(normalizeMessage)
+          .sort((a, b) => new Date(a.sentAt).getTime() - new Date(b.sentAt).getTime());
+        setMessages(normalizedMsgs);
 
         if (user) {
           const resolvedName =
@@ -103,9 +111,10 @@ export default function ChatConversationPage() {
         (incoming.senderId === currentUserId && incoming.recipientId === otherUserId);
       if (!isForThisChat) return;
 
+      const normalizedIncoming = normalizeMessage(incoming);
       setMessages((prev) => {
-        if (prev.some((m) => m.id === incoming.id)) return prev;
-        return [...prev, incoming].sort(
+        if (prev.some((m) => m.id === normalizedIncoming.id)) return prev;
+        return [...prev, normalizedIncoming].sort(
           (a, b) => new Date(a.sentAt).getTime() - new Date(b.sentAt).getTime()
         );
       });
@@ -133,11 +142,10 @@ export default function ChatConversationPage() {
       try {
         const msgs = await fetchConversationWith(otherUserId);
         if (cancelled) return;
-        setMessages(
-          msgs
-            .slice()
-            .sort((a, b) => new Date(a.sentAt).getTime() - new Date(b.sentAt).getTime())
-        );
+        const normalizedMsgs = msgs
+          .map(normalizeMessage)
+          .sort((a, b) => new Date(a.sentAt).getTime() - new Date(b.sentAt).getTime());
+        setMessages(normalizedMsgs);
       } catch {
         // swallow polling errors
       }
@@ -166,6 +174,23 @@ export default function ChatConversationPage() {
     });
   }, [messages, productPreviews]);
 
+  useEffect(() => {
+    const ids = new Set<number>();
+    messages.forEach((m) => {
+      const id = extractOrderId(m.messageText);
+      if (id) ids.add(id);
+    });
+    const toLoad = Array.from(ids).filter((id) => !orderPreviews[id]);
+    toLoad.forEach(async (id) => {
+      try {
+        const order = await fetchOrderById(id);
+        setOrderPreviews((prev) => ({ ...prev, [id]: order }));
+      } catch {
+        // ignore failed order preview fetch
+      }
+    });
+  }, [messages, orderPreviews]);
+
   useLayoutEffect(() => {
     scrollMessagesToBottom();
   }, [messages.length, scrollMessagesToBottom]);
@@ -176,9 +201,23 @@ export default function ChatConversationPage() {
     return () => clearTimeout(timeout);
   }, [loading, scrollMessagesToBottom]);
 
+  useEffect(() => {
+    setIsOfficialAccount(messages.some((m) => m.isMod));
+  }, [messages]);
+
   const extractProductId = (text: string): number | null => {
     if (!text) return null;
     const match = text.match(/product\/(\d+)/i);
+    if (match && match[1]) {
+      const id = Number(match[1]);
+      return Number.isFinite(id) ? id : null;
+    }
+    return null;
+  };
+
+  const extractOrderId = (text: string): number | null => {
+    if (!text) return null;
+    const match = text.match(/orders\/(\d+)/i);
     if (match && match[1]) {
       const id = Number(match[1]);
       return Number.isFinite(id) ? id : null;
@@ -191,6 +230,8 @@ export default function ChatConversationPage() {
     return text
       .replace(/https?:\/\/\S*\/product\/\d+/gi, "")
       .replace(/\/product\/\d+/gi, "")
+      .replace(/https?:\/\/\S*\/orders\/\d+/gi, "")
+      .replace(/\/orders\/\d+/gi, "")
       .trim();
   };
 
@@ -199,7 +240,8 @@ export default function ChatConversationPage() {
     setSending(true);
     try {
       const message = await sendChatMessage(otherUserId, input.trim());
-      setMessages((prev) => [...prev, message]);
+      const normalized = normalizeMessage(message);
+      setMessages((prev) => [...prev, normalized]);
       setInput("");
     } catch (err: any) {
       setError(err?.message || "Failed to send message");
@@ -229,7 +271,8 @@ export default function ChatConversationPage() {
       const rawUrl = payload?.url || payload?.fileUrl || payload?.fullUrl || payload?.path;
       const resolved = resolveMediaUrl(rawUrl);
       const sent = await sendChatMessage(otherUserId, input.trim() || file.name, resolved);
-      setMessages((prev) => [...prev, sent]);
+      const normalized = normalizeMessage(sent);
+      setMessages((prev) => [...prev, normalized]);
       setInput("");
     } catch (err: any) {
       setError(err?.message || "Failed to upload file");
@@ -248,16 +291,27 @@ export default function ChatConversationPage() {
     const productId = extractProductId(message.messageText);
     const product = productId ? productPreviews[productId] : undefined;
     const imageUrl = product ? getFirstPublicImageUrl(product.mediaFiles) : "";
+    const orderId = extractOrderId(message.messageText);
+    const order = orderId ? orderPreviews[orderId] : undefined;
     const messageTextWithoutLink = stripProductLink(message.messageText);
     const attachedUrl = resolveMediaUrl((message as any).fileUrl);
     const isImage = isLikelyImage(attachedUrl);
+    const orderPreviewImage = order?.orderItems?.[0]
+      ? resolveMediaUrl(
+          order.orderItems[0].imageUrl ||
+            getFirstPublicImageUrl((order.orderItems[0] as any)?.mediaFiles) ||
+            ""
+        )
+      : "";
 
     return (
-      <div key={message.id} className={`flex ${isMine ? "justify-end" : "justify-start"}`}>
+      <div key={message.id} className={`flex ${isMine ? "justify-end" : "justify-start"}`}
+      >
         <div
-          className={`max-w-[70%] rounded-3xl px-4 py-2 text-sm pt-3 pb-3 pl-4 pr-4 ${
-            isMine ? "bg-[#222222] text-white" : "bg-[var(--bg-elev-2)]"
+          className={`max-w-[70%] rounded-3xl px-4 py-2 text-sm pt-3 pb-3 pl-4 pr-4 ml-3 mb-1 mt-1 ${
+            isMine ? "bg-[var(--bg-elev-3)] text-white" : "bg-[var(--bg-elev-2)]"
           }`}
+          style={{boxShadow: "0 2px 3px 2px rgba(0, 0, 0, 0.25)"}}
         >
           {attachedUrl && (
             <div className="mb-3">
@@ -304,8 +358,36 @@ export default function ChatConversationPage() {
                 <div className="w-full h-32 bg-black/30" />
               )}
               <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-black/30 to-transparent" />
-              <div className="absolute bottom-2 left-3 right-3 text-sm font-semibold">
+              <div className="absolute bottom-2 left-3 right-3 text-sm font-semibold text-[#ffffff]">
                 {product.name}
+              </div>
+            </a>
+          )}
+          {order && (
+            <a
+              href={`/orders/${order.id}`}
+              className="block mb-3 overflow-hidden rounded-2xl relative group border border-[var(--bg-elev-1)]"
+            >
+              {orderPreviewImage ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={orderPreviewImage}
+                  alt={`Order ${order.id}`}
+                  className="w-full h-32 object-cover transition-transform duration-200 group-hover:scale-[1.02]"
+                  onLoad={scrollMessagesToBottom}
+                />
+              ) : (
+                <div className="w-full h-32 bg-black/30" />
+              )}
+              <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-black/30 to-transparent" />
+              <div className="absolute bottom-2 left-3 right-3 text-sm font-semibold space-y-1 text-[#ffffff]">
+                <div>Order #{order.id}</div>
+                <div className="text-xs opacity-80 flex items-center gap-2 text-[#ffffff]">
+                  <span>{order.status}</span>
+                  {order.orderItems?.[0]?.productName && (
+                    <span className="truncate">{order.orderItems[0].productName}</span>
+                  )}
+                </div>
               </div>
             </a>
           )}
@@ -326,11 +408,11 @@ export default function ChatConversationPage() {
   };
 
   return (
-    <main className="relative flex min-h-screen bg-[var(--bg-body)] text-white">
+    <main className="relative flex min-h-screen !bg-[var(--bg-body)] text-white">
       <section className="flex flex-col flex-1 px-6 md:px-12 py-6 gap-4">
-        <header className="flex items-center gap-4">
+        <header className="flex items-center gap-4 !bg-[var(--bg-body)]">
           <button
-            className="text-white/70 hover:text-white"
+            className="sort-label"
             onClick={() => router.push("/chat/all")}
             aria-label="Back"
           >
@@ -342,7 +424,7 @@ export default function ChatConversationPage() {
 
         <Divider text=""/>
 
-        <header className="flex items-center gap-4">
+        <header className="flex items-center gap-4 !bg-[var(--bg-body)]">
         {otherUserAvatar ? (
             // eslint-disable-next-line @next/next/no-img-element
             <img
@@ -351,12 +433,24 @@ export default function ChatConversationPage() {
               className="w-12 h-12 rounded-full object-cover"
             />
           ) : (
-            <div className="w-12 h-12 rounded-full bg-[var(--bg-elev-2)] grid place-items-center text-lg text-white/80">
+            <div className="w-12 h-12 rounded-full bg-[var(--bg-elev-2)] grid place-items-center text-lg !sort-label">
               {otherUserName?.charAt(0) ?? "?"}
             </div>
           )}
           <div>
-            <div className="text-xl font-semibold">{otherUserName}</div>
+            <div className="text-xl font-semibold sort-label flex items-center gap-2">
+              <span>{otherUserName}</span>
+              {isOfficialAccount && (
+                <span
+                  className="text-[var(--brand)]"
+                  style={{ textShadow: "0 0 8px rgba(255, 193, 7, 0.55)" }}
+                  title="This is an official account of Loft"
+                  aria-label="Official Loft account"
+                >
+                  ★
+                </span>
+              )}
+            </div>
           </div>
         </header>
 
@@ -377,7 +471,8 @@ export default function ChatConversationPage() {
 
         {error && <div className="text-sm text-red-400">{error}</div>}
 
-        <div className="bg-[var(--bg-frame)] rounded-[5px] flex items-center gap-3 px-4 py-2">
+        <div className="bg-[var(--bg-frame)] rounded-[5px] flex items-center gap-3 px-4 py-2"
+        style={{boxShadow: "0 2px 3px 2px rgba(0, 0, 0, 0.25)"}}>
           <input
             type="text"
             className={`${almarai.className} flex-1 outline-none`}
@@ -393,7 +488,7 @@ export default function ChatConversationPage() {
             disabled={sending || uploading}
           />
           <div className="flex items-center gap-1">
-            <label className="cursor-pointer p-2 rounded-lg hover:bg-white/5">
+            <label className="cursor-pointer p-2 rounded-lg hover:bg-white/5 chat-attach">
               <input
                 type="file"
                 accept="image/*"
@@ -405,9 +500,9 @@ export default function ChatConversationPage() {
                 }}
                 disabled={uploading}
               />
-              <img src="/photo.svg" alt="Add photo" className="w-[22px] h-[22px]" />
+              <img src="/photo.svg" alt="Add photo" className="w-[22px] h-[22px] chat-attach-icon" />
             </label>
-            <label className="cursor-pointer p-2 rounded-lg hover:bg-white/5">
+            <label className="cursor-pointer p-2 rounded-lg hover:bg-white/5 chat-attach">
               <input
                 type="file"
                 className="hidden"
@@ -418,16 +513,16 @@ export default function ChatConversationPage() {
                 }}
                 disabled={uploading}
               />
-              <img src="/paper-clip.svg" alt="Attach file" className="w-[22px] h-[22px]" />
+              <img src="/paper-clip.svg" alt="Attach file" className="w-[22px] h-[22px] chat-attach-icon" />
             </label>
           </div>
         </div>
       </section>
 
       {/* Sidebar on right */}
-            <aside className="w-[300px] px-4 py-10">
+            <aside className="hidden lg:block w-[300px] px-4 py-10">
               <div className="sticky top-10">
-                <div className="bg-[var(--bg-elev-1)] rounded-2xl p-6 w-[240px] shadow-lg">
+                <div className="bg-[var(--bg-elev-1)] rounded-2xl p-6 w-[240px] shadow-lg border-[1px] border-[var(--divider)]">
                   <ProfileSidebar />
                 </div>
               </div>

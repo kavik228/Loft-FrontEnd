@@ -52,13 +52,29 @@ function resolveFavoriteProductId(entry: any): number | null {
   return null;
 }
 
-type SortOption = "views" | "price_desc" | "price_asc";
+type SortOption = "views" | "price_desc" | "price_asc" | "season";
+type FlatCategory = { ID: number; Name: string; ParentCategoryId: number | null; Status?: string; Type?: ProductTypeKind };
+
+const formatPrice = (value?: number | null, currency?: string | number | null) => {
+  if (value == null) return "";
+  const symbolMap: Record<string, string> = { USD: "$", UAH: "₴", 0: "₴", 1: "$" };
+  const codeMap: Record<string, string> = { 0: "UAH", 1: "USD" };
+  const key =
+    currency == null ? "" : typeof currency === "number" ? String(currency) : currency.toString().toUpperCase();
+  const symbol = key ? symbolMap[key] : "";
+  const code = key ? codeMap[key] ?? key : "";
+  const formatted = value.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 });
+  if (symbol) return `${symbol} ${formatted}`;
+  if (code) return `${formatted} ${code}`;
+  return formatted;
+};
 
 export default function SearchView() {
   const params = useSearchParams();
   const qParam = params.get("q") ?? "";
   const categoryParam = params.get("categoryId") ?? params.get("category");
   const sellerParam = params.get("sellerId") ?? params.get("seller");
+  const sortParam = params.get("sort");
   const router = useRouter();
 
   const [query, setQuery] = useState(qParam);
@@ -66,7 +82,7 @@ export default function SearchView() {
   const [priceMin, setPriceMin] = useState<number | null>(null);
   const [priceMax, setPriceMax] = useState<number | null>(null);
   const [attrFilters, setAttrFilters] = useState<Record<number, string | number | boolean | string[] | null>>({});
-  const [allCategories, setAllCategories] = useState<{ ID: number; Name: string; ParentCategoryId: number | null; Status?: string; Type?: ProductTypeKind | null }[]>([]);
+  const [allCategories, setAllCategories] = useState<FlatCategory[]>([]);
   const [categoryAttrs, setCategoryAttrs] = useState<{ ID: number; Name: string; Type: "text" | "number" | "select" | "multiselect" | "boolean" | "color"; Value?: string }[]>([]);
   const [attributeSuggestions, setAttributeSuggestions] = useState<Record<number, string[]>>({});
   type ProductWithFavorite = ProductDto & { isFavorite?: boolean };
@@ -88,6 +104,13 @@ export default function SearchView() {
   }, [qParam]);
 
   useEffect(() => {
+    const normalized = (sortParam || "").toLowerCase();
+    if (normalized === "price_desc" || normalized === "price_asc" || normalized === "views" || normalized === "season") {
+      setSortBy(normalized as SortOption);
+    }
+  }, [sortParam]);
+
+  useEffect(() => {
     const parsed = categoryParam ? Number(categoryParam) : null;
     setCategoryId(Number.isFinite(parsed) ? parsed : null);
   }, [categoryParam]);
@@ -106,6 +129,10 @@ export default function SearchView() {
   useEffect(() => {
     setPage((p) => Math.min(p, Math.max(1, totalPages)));
   }, [totalPages]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [sortBy]);
 
   useEffect(() => {
     let active = true;
@@ -137,19 +164,17 @@ export default function SearchView() {
   }, [favoriteIds]);
 
   useEffect(() => {
-    const flatten = (list: CategoryDto[], acc: { ID: number; Name: string; ParentCategoryId: number | null; Status?: string; Type?: ProductTypeKind | null }[] = []) => {
+    const flatten = (list: CategoryDto[], acc: FlatCategory[] = []) => {
       for (const c of list) {
+        const typeVal = normalizeProductType(
+          (c as any).type ?? (c as any).Type ?? (c as any).productType ?? (c as any).ProductType
+        );
         acc.push({
           ID: c.id,
           Name: c.name,
           ParentCategoryId: c.parentCategoryId ?? null,
           Status: c.status ?? undefined,
-          Type: normalizeProductType(
-            (c as any).type ??
-            (c as any).Type ??
-            (c as any).productType ??
-            (c as any).ProductType
-          ),
+          Type: typeVal ?? undefined,
         });
         if (c.subCategories && c.subCategories.length) flatten(c.subCategories, acc);
       }
@@ -290,18 +315,29 @@ export default function SearchView() {
         ? (res.items || []).filter((item) => item?.name?.toLowerCase().includes(trimmed))
         : res.items || [];
 
-      filtered = [...filtered].sort((a, b) => {
-        if (sortBy === "views") {
-          return (b.viewCount ?? 0) - (a.viewCount ?? 0);
-        }
-        if (sortBy === "price_desc") {
-          return (b.price ?? 0) - (a.price ?? 0);
-        }
-        if (sortBy === "price_asc") {
-          return (a.price ?? 0) - (b.price ?? 0);
-        }
-        return 0;
-      });
+      const cutoff = Date.now() - 1000 * 60 * 60 * 24 * 30;
+      const toDate = (value: any): number | null => {
+        if (!value) return null;
+        const d = new Date(value);
+        return Number.isNaN(d.getTime()) ? null : d.getTime();
+      };
+
+      const sortViews = (list: ProductDto[]) =>
+        [...list].sort((a, b) => (b.viewCount ?? 0) - (a.viewCount ?? 0));
+
+      if (sortBy === "price_desc") {
+        filtered = [...filtered].sort((a, b) => (b.price ?? 0) - (a.price ?? 0));
+      } else if (sortBy === "price_asc") {
+        filtered = [...filtered].sort((a, b) => (a.price ?? 0) - (b.price ?? 0));
+      } else if (sortBy === "season") {
+        const seasonal = filtered.filter((item) => {
+          const created = toDate((item as any).createdAt ?? (item as any).CreatedAt);
+          return created !== null && created >= cutoff;
+        });
+        filtered = seasonal.length ? sortViews(seasonal) : sortViews(filtered);
+      } else {
+        filtered = sortViews(filtered);
+      }
 
       setItems(
         filtered.map((product) => ({
@@ -489,9 +525,9 @@ export default function SearchView() {
   }, [sellerId]);
 
   const sellerCard = sellerId ? (
-    <div className={`${almarai.className} flex items-center gap-3 px-6 py-3 rounded-2xl pt-4 pb-4 justify-center shadow-md min-w-[280px]`}>
+    <div className={`${almarai.className} flex items-center gap-3 px-6 py-3 rounded-2xl pt-4 pb-4 justify-center min-w-[280px]`}>
       {sellerLoading ? (
-        <span className="text-white/70 text-sm">Loading seller…</span>
+        <span className="text-white/70 text-sm sort-label">Loading seller…</span>
       ) : sellerInfo ? (
         <>
           <div className="w-10 h-10 rounded-full overflow-hidden bg-[var(--bg-elev-3)] flex-shrink-0">
@@ -502,14 +538,14 @@ export default function SearchView() {
             />
           </div>
           <div className="text-sm">
-            <div className="text-white font-semibold">
+            <div className="text-white font-semibold sort-label">
               {[sellerInfo.firstName, sellerInfo.lastName].filter(Boolean).join(" ").trim() || "Seller"}
             </div>
-            <span className="text-white/60 text-sm">Seller</span>
+            <span className="text-white/60 text-sm sort-label">Seller</span>
           </div>
         </>
       ) : (
-        <span className="text-white/60 text-sm">Seller filter active</span>
+        <span className="text-white/60 text-sm sort-label">Seller filter active</span>
       )}
     </div>
   ) : null;
@@ -530,9 +566,9 @@ export default function SearchView() {
   );
 
   return (
-    <main className="min-h-screen w-full bg-[var(--bg-body)] text-white px-8 py-6 ml-5">
+    <main className="min-h-screen w-[97.5%] bg-[var(--bg-body)] text-white ml-12">
       {/* Active filters chips spanning full width, above sidebar/results */}
-      <div className="flex flex-col gap-4 mb-6 items-stretch">
+      <div className="flex flex-row items-center justify-between gap-4 w-full border-b border-[var(--divider)]">
         <ActiveFilterChips
           query={query}
           categoryName={categoryName}
@@ -548,37 +584,45 @@ export default function SearchView() {
           attributes={attributeChips}
           className={`w-full ${almarai.className}`}
         />
-        <div className="relative w-full flex items-center justify-center min-h-[56px]">
-          {sellerCard}
+        <div className="relative w-full flex items-center min-h-[56px] pr-[280px]">
+          <div className="flex-1 flex justify-center">{sellerCard}</div>
           <div className={`${almarai.className} flex items-center gap-2 absolute right-0 mr-12`}>
-            <span className="text-sm text-white/70">Sort by:</span>
-            <select
-              value={sortBy}
-              onChange={(e) => setSortBy(e.target.value as SortOption)}
-              className="bg-[var(--bg-filter-inner)] text-white px-3 py-2 rounded-[12px] border border-transparent focus:outline-none focus:border-[var(--divider)] text-md"
-            >
-              <option value="views">Views</option>
-              <option value="price_desc">Price (highest)</option>
-              <option value="price_asc">Price (lowest)</option>
-            </select>
+            <span className="text-sm sort-label">Sort by:</span>
+            <div className="relative">
+              <select
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value as SortOption)}
+                className="appearance-none bg-[var(--bg-filter-inner)] text-white px-3 pr-14 py-2 rounded-[12px] border border-transparent focus:outline-none focus:border-[var(--divider)] text-md"
+                style={{ boxShadow: "0 2px 4px 0px rgba(0, 0, 0, 0.45)" }}
+              >
+                <option value="views">Views</option>
+                <option value="season">Season (popular & recent)</option>
+                <option value="price_desc">Price (highest)</option>
+                <option value="price_asc">Price (lowest)</option>
+              </select>
+              <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-white/80 text-xs sort-label">
+                ▼
+              </span>
+            </div>
           </div>
         </div>
       </div>
 
       <div className="grid grid-cols-[240px_1fr] gap-6">
         {/* Filters (no local search field here as per spec) */}
-        <aside className={`rounded-2xl p-0 space-y-0 h-fit sticky top-4 ${almarai.className}` }>
+        <aside className={`search-sidebar rounded-2xl p-0 space-y-0 h-fit sticky top-4 ${almarai.className}` }>
           <FilterSection title="Category">
             <div className="space-y-2">
               <button
                 type="button"
                 onClick={() => setCatModalOpen(true)}
                 className="w-full bg-[var(--bg-filter-inner)] text-white px-3 py-2 text-sm rounded-[12px] border border-[var(--divider)] hover:border-[var(--brand)] text-left"
+                style={{ boxShadow: "0 2px 6px -2px rgba(0, 0, 0, 0.45)" }}
               >
                 {categoryName || "All"}
               </button>
               {productType && (
-                <div className="text-xs text-white/60">Type: {productTypeLabel(productType)}</div>
+                <div className="text-xs text-white/60 sort-label">Type: {productTypeLabel(productType)}</div>
               )}
             </div>
           </FilterSection>
@@ -587,7 +631,7 @@ export default function SearchView() {
             categoryAttrs.map((a) => {
               const suggestions = attributeSuggestions[a.ID] ?? [];
               return (
-                <FilterSection key={a.ID} title={a.Name} defaultOpen>
+                <FilterSection key={a.ID} title={a.Name}>
               {a.Type === "text" && (
                 <input
                   type="text"
@@ -595,6 +639,7 @@ export default function SearchView() {
                   value={(attrFilters[a.ID] as string) ?? ""}
                   onChange={(e) => setAttrFilters((s) => ({ ...s, [a.ID]: e.target.value }))}
                   className={`w-full bg-[var(--bg-filter-inner)] text-white px-3 py-2 text-sm rounded-[12px] outline-none border border-transparent focus:outline-none focus:border-[var(--divider)] ${almarai.className}`}
+                  style={{ boxShadow: "0 2px 6px -2px rgba(0, 0, 0, 0.45)" }}
                 />
               )}
               {a.Type === "number" && (
@@ -685,6 +730,7 @@ export default function SearchView() {
                       type="button"
                       onClick={() => applySuggestionValue(a, opt)}
                       className="px-3 py-1 text-xs rounded-full bg-[var(--bg-filter-inner)] border border-[var(--divider)] hover:border-[var(--brand)]"
+                      style={{ boxShadow: "0 2px 6px -2px rgba(0, 0, 0, 0.45)" }}
                     >
                       {opt}
                     </button>
@@ -699,7 +745,7 @@ export default function SearchView() {
               <p className="text-xs opacity-70">This category has no filters.</p>
             </FilterSection>
           )}
-          {categoryId && ( <FilterSection title="Price">
+          <FilterSection title="Price">
         <div className={`flex items-center gap-2 ${almarai.className}`}>
               <input
                 type="number"
@@ -707,6 +753,7 @@ export default function SearchView() {
                 value={priceMin ?? ""}
                 onChange={(e) => setPriceMin(e.target.value === "" ? null : Number(e.target.value))}
                 className={`w-full bg-[var(--bg-filter-inner)] text-white px-3 py-2 text-sm rounded-[12px] outline-none border border-transparent focus:ring-0 focus:outline-none focus:border-[var(--divider)] ${almarai.className}` }
+                style={{ boxShadow: "0 2px 6px -2px rgba(0, 0, 0, 0.45)" }}
               />
               <span className="opacity-50">-</span>
               <input
@@ -715,9 +762,10 @@ export default function SearchView() {
                 value={priceMax ?? ""}
                 onChange={(e) => setPriceMax(e.target.value === "" ? null : Number(e.target.value))}
                 className={`w-full bg-[var(--bg-filter-inner)] text-white px-3 py-2 text-sm rounded-[12px] outline-none border border-transparent focus:ring-0 focus:outline-none focus:border-[var(--divider)] ${almarai.className}` }
+                style={{ boxShadow: "0 2px 6px -2px rgba(0, 0, 0, 0.45)" }}
               />
             </div>
-          </FilterSection> )}
+          </FilterSection>
           <button
             onClick={clearFilters}
             className={`w-full bg-[var(--bg-filter)] text-white px-3 py-2 text-sm border-b border-[var(--divider)] ${almarai.className}` }
@@ -733,8 +781,8 @@ export default function SearchView() {
 
 
 
-          {/* 5 columns per row to match spec */}
-          <div className="grid grid-cols-5 gap-y-3 w-[98%]">
+          {/* Responsive product grid */}
+          <div className="grid grid-cols-1 sm:grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5 gap-y-3 w-[98%]">
             {paged.length === 0 && (
               <div className="opacity-70 col-span-full">No products match your filters.</div>
             )}
@@ -744,7 +792,7 @@ export default function SearchView() {
                 name={p.name}
                 productId={p.id}
                 description={`${p.viewCount ?? 0} views`}
-                price={`${['₴', '$'][Number(p.currency)]} ${p.price}`}
+                price={formatPrice(p.price, p.currency)}
                 image={getFirstPublicImageUrl(p.mediaFiles) || "/default-product.jpg"}
                 buttonLabel="View"
                 onClick={() => router.push(`/product/${p.id}`)}

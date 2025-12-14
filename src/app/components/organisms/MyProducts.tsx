@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Title from "../atoms/Title";
 import ViewProductCardSearch from "../molecules/ViewProductCardSearch";
 import Button from "../atoms/Button";
@@ -43,13 +43,29 @@ const statusMatchesFilter = (status: string | number | null | undefined, filter:
   return true;
 };
 
-const formatPrice = (price?: number | null, currency?: string | null) => {
-  if (price === null || price === undefined) return "-";
-  const curr = currency ?? "";
-  return `${price.toLocaleString(undefined, {
+const formatPrice = (value?: number | null, currency?: string | number | null) => {
+  if (value == null) return "-";
+  const symbolMap: Record<string, string> = {
+    USD: "$",
+    UAH: "₴",
+    0: "₴",
+    1: "$",
+  };
+  const codeMap: Record<string, string> = {
+    0: "UAH",
+    1: "USD",
+  };
+  const key =
+    currency == null ? "" : typeof currency === "number" ? String(currency) : currency.toString().toUpperCase();
+  const symbol = key ? symbolMap[key] : "";
+  const code = key ? codeMap[key] ?? key : "";
+  const formatted = value.toLocaleString(undefined, {
     minimumFractionDigits: 0,
     maximumFractionDigits: 2,
-  })} ${curr}`.trim();
+  });
+  if (symbol) return `${symbol} ${formatted}`;
+  if (code) return `${formatted} ${code}`;
+  return formatted;
 };
 
 export default function MyProducts() {
@@ -104,7 +120,7 @@ export default function MyProducts() {
   }, [items, filter]);
 
   return (
-    <div className="flex flex-col gap-8">
+    <div className="flex flex-col gap-5">
       <div className="flex items-center justify-between">
         <Title className="font-semibold text-white" size="lg">
           My Products
@@ -125,16 +141,14 @@ export default function MyProducts() {
           <button
             key={f}
             onClick={() => setFilter(f)}
-            className={`${
-              filter === f ? "text-green-400 underline" : "hover:text-white"
-            } transition`}
+            className={`${filter === f ? "text-[var(--success)] underline" : "sort-label"} transition`}
           >
             {f}
           </button>
         ))}
       </div>
 
-      <div className="border-t border-neutral-800" />
+      <div className="border-t border-[var(--divider)]" />
 
       {loading && <div className="text-sm text-gray-400">Loading your listings...</div>}
       {error && !loading && <div className="text-sm text-red-400">{error}</div>}
@@ -142,7 +156,7 @@ export default function MyProducts() {
         <div className="text-sm text-gray-500">No products found for this filter.</div>
       )}
 
-      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-6">
+      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-5 gap-6">
         {filtered.map((product) => (
           <ViewProductCardSearch
             key={product.id}

@@ -1,4 +1,4 @@
-import { NextResponse } from "next/server";
+import { NextResponse, type NextRequest } from "next/server";
 import { cookies } from "next/headers";
 
 const MEDIA_API_BASE =
@@ -6,11 +6,8 @@ const MEDIA_API_BASE =
   process.env.MEDIA_API_BASE ||
   "https://www.loft-shop.pp.ua/api/media";
 
-export async function POST(
-  _req: Request,
-  { params }: { params: { mediaId: string } }
-) {
-  const { mediaId } = params;
+export async function POST(request: NextRequest, context: { params: Promise<{ mediaId: string }> }) {
+  const { mediaId } = await context.params;
   if (!mediaId) {
     return NextResponse.json({ message: "mediaId is required" }, { status: 400 });
   }
